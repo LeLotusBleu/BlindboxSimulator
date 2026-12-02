@@ -61,8 +61,8 @@
 <main>
   <section id="authView" class="auth" hidden>
     <h2 style="margin:0">Log in or sign up</h2>
-    <input id="username" placeholder="Username" autocomplete="username">
-    <input id="password" type="password" placeholder="Password (6+ characters)" autocomplete="current-password">
+    <input id="username" aria-label="Username" placeholder="Username" autocomplete="username">
+    <input id="password" aria-label="Password" type="password" placeholder="Password (6+ characters)" autocomplete="current-password">
     <div class="row"><button class="primary" id="loginBtn">Log in</button><button id="registerBtn">Create account</button></div>
     <p class="muted">New accounts start with 200 coins. Boxes cost 50.</p>
   </section>
@@ -90,7 +90,7 @@
     <button class="danger" id="deleteAcct">Delete my account</button>
   </section>
 </main>
-<div id="toast" class="toast" hidden></div>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
 <script>
 const $ = (s) => document.querySelector(s);
@@ -99,6 +99,7 @@ let me = null, tab = 'box';
 async function api(path, method = 'GET', body) {
   const res = await fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && me && !path.startsWith('/api/login') && !path.startsWith('/api/register')) { me = null; render(); }
   if (!res.ok) throw new Error(data.error || 'Something went wrong');
   return data;
 }
@@ -107,7 +108,14 @@ function toast(msg, err) {
   const t = $('#toast'); t.textContent = msg; t.className = 'toast' + (err ? ' err' : ''); t.hidden = false;
   clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), 3000);
 }
-const act = (fn) => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message, true); } };
+// Disable the clicked button (when called from an event) until the request settles.
+const act = (fn) => async (...a) => {
+  const btn = a[0] && a[0].currentTarget;
+  if (btn && btn.disabled) return;
+  if (btn) { btn.disabled = true; btn.setAttribute('aria-busy', 'true'); }
+  try { await fn(...a); } catch (e) { toast(e.message, true); }
+  finally { if (btn) { btn.disabled = false; btn.removeAttribute('aria-busy'); } }
+};
 const el = (tag, props = {}, ...kids) => {
   const n = Object.assign(document.createElement(tag), props);
   kids.flat().forEach((k) => n.append(k));
@@ -146,7 +154,7 @@ const loadInventory = act(async () => {
     if (it.listingId) {
       extra = el('span', { className: 'muted', textContent: `Listed for 🪙 ${it.price}` });
     } else {
-      const price = el('input', { className: 'price', type: 'number', min: 1, value: 50 });
+      const price = el('input', { className: 'price', type: 'number', min: 1, value: 50, ariaLabel: 'Price in coins' });
       extra = el('div', { className: 'row' }, price,
         el('button', { textContent: 'Sell', onclick: act(async () => {
           await api('/api/market', 'POST', { itemId: it.id, price: Number(price.value) });
@@ -164,7 +172,7 @@ const loadMarket = act(async () => {
   for (const l of list) {
     let extra;
     if (l.mine) {
-      const price = el('input', { className: 'price', type: 'number', min: 1, value: l.price });
+      const price = el('input', { className: 'price', type: 'number', min: 1, value: l.price, ariaLabel: 'Price in coins' });
       extra = el('div', { className: 'row' }, price,
         el('button', { textContent: 'Update', onclick: act(async () => {
           await api(`/api/market/${l.id}`, 'PATCH', { price: Number(price.value) }); toast('Price updated'); loadMarket();
@@ -196,7 +204,10 @@ $('#deleteAcct').onclick = act(async () => {
   if (!confirm('Delete your account and all your cats? This cannot be undone.')) return;
   await api('/api/me', 'DELETE'); me = null; render();
 });
+let opening = false;
 async function openBox() {
+  if (opening) return;
+  opening = true;
   const icon = $('#boxIcon'); $('#openBtn').disabled = true;
   icon.classList.add('shake');
   try {
@@ -204,7 +215,7 @@ async function openBox() {
     const rev = $('#reveal'); rev.replaceChildren(el('div', { className: 'reveal' }, memeCard(r.item)));
     me.coins = r.coins; render();
   } catch (e) { toast(e.message, true); }
-  icon.classList.remove('shake'); $('#openBtn').disabled = false;
+  icon.classList.remove('shake'); $('#openBtn').disabled = false; opening = false;
 }
 $('#openBtn').onclick = openBox; $('#boxIcon').onclick = openBox;
 
