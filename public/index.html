@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meow Box</title>
+<style>
+  :root { --bg:#fff8f0; --card:#fff; --ink:#2b2d42; --muted:#6c757d; --accent:#ff6b6b; --line:#eadfd3;
+    --common:#8d99ae; --uncommon:#2a9d8f; --rare:#7b2cbf; --legendary:#f4a100; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#1c1b22; --card:#27262f; --ink:#f1ede8; --muted:#a3a0aa; --line:#3a3944; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:16px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; justify-content:space-between; padding:12px 16px; border-bottom:1px solid var(--line); }
+  h1 { margin:0; font-size:22px; }
+  nav { display:flex; gap:6px; }
+  button { font:inherit; cursor:pointer; border:1px solid var(--line); background:var(--card); color:var(--ink); padding:8px 14px; border-radius:10px; }
+  button:hover { border-color:var(--accent); }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+  button.danger { color:#d62828; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  nav button.active { background:var(--ink); color:var(--bg); border-color:var(--ink); }
+  main { max-width:960px; margin:0 auto; padding:16px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(190px, 1fr)); gap:14px; }
+  .card { background:var(--card); border:2px solid var(--line); border-radius:14px; padding:10px; display:flex; flex-direction:column; gap:6px; }
+  .card img { width:100%; border-radius:8px; display:block; }
+  .card.common { border-color:var(--common); } .card.uncommon { border-color:var(--uncommon); }
+  .card.rare { border-color:var(--rare); } .card.legendary { border-color:var(--legendary); box-shadow:0 0 14px var(--legendary); }
+  .tag { font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:.05em; }
+  .tag.common { color:var(--common); } .tag.uncommon { color:var(--uncommon); } .tag.rare { color:var(--rare); } .tag.legendary { color:var(--legendary); }
+  .row { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+  input { font:inherit; padding:8px 10px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); width:100%; }
+  input.price { width:90px; }
+  .box-stage { text-align:center; padding:24px 0; }
+  .box { font-size:120px; line-height:1; cursor:pointer; user-select:none; display:inline-block; }
+  .box.shake { animation:shake .6s; }
+  @keyframes shake { 0%,100%{transform:rotate(0)} 20%{transform:rotate(-12deg)} 40%{transform:rotate(12deg)} 60%{transform:rotate(-8deg)} 80%{transform:rotate(8deg)} }
+  .reveal { max-width:260px; margin:16px auto 0; animation:pop .4s; }
+  @keyframes pop { from{transform:scale(.6); opacity:0} to{transform:scale(1); opacity:1} }
+  .muted { color:var(--muted); }
+  .toast { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); background:var(--ink); color:var(--bg); padding:10px 16px; border-radius:10px; max-width:90vw; }
+  .toast.err { background:#d62828; color:#fff; }
+  .auth { max-width:340px; margin:40px auto; display:flex; flex-direction:column; gap:10px; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>😺 Meow Box</h1>
+  <nav id="nav" hidden>
+    <button data-tab="box" class="active">Blind box</button>
+    <button data-tab="inv">My cats</button>
+    <button data-tab="market">Market</button>
+  </nav>
+  <div class="row" id="userbar" hidden>
+    <strong id="who"></strong><span id="coins"></span>
+    <button id="daily">Claim daily +50</button>
+    <button id="logout">Log out</button>
+  </div>
+</header>
+
+<main>
+  <section id="authView" class="auth" hidden>
+    <h2 style="margin:0">Log in or sign up</h2>
+    <input id="username" placeholder="Username" autocomplete="username">
+    <input id="password" type="password" placeholder="Password (6+ characters)" autocomplete="current-password">
+    <div class="row"><button class="primary" id="loginBtn">Log in</button><button id="registerBtn">Create account</button></div>
+    <p class="muted">New accounts start with 200 coins. Boxes cost 50.</p>
+  </section>
+
+  <section id="box" data-view hidden>
+    <div class="box-stage">
+      <div class="box" id="boxIcon" title="Open a box">🎁</div>
+      <p><button class="primary" id="openBtn">Open a box (50 coins)</button></p>
+      <p class="muted">Odds: common 60% · uncommon 25% · rare 12% · legendary 3%</p>
+      <div id="reveal"></div>
+    </div>
+  </section>
+
+  <section id="inv" data-view hidden>
+    <h2>My cats</h2>
+    <div class="grid" id="invGrid"></div>
+  </section>
+
+  <section id="market" data-view hidden>
+    <h2>Marketplace</h2>
+    <div class="grid" id="marketGrid"></div>
+  </section>
+
+  <section style="margin-top:48px" id="danger" hidden>
+    <button class="danger" id="deleteAcct">Delete my account</button>
+  </section>
+</main>
+<div id="toast" class="toast" hidden></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+let me = null, tab = 'box';
+
+async function api(path, method = 'GET', body) {
+  const res = await fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Something went wrong');
+  return data;
+}
+let toastTimer;
+function toast(msg, err) {
+  const t = $('#toast'); t.textContent = msg; t.className = 'toast' + (err ? ' err' : ''); t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), 3000);
+}
+const act = (fn) => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message, true); } };
+const el = (tag, props = {}, ...kids) => {
+  const n = Object.assign(document.createElement(tag), props);
+  kids.flat().forEach((k) => n.append(k));
+  return n;
+};
+
+function memeCard(item, ...extra) {
+  const c = el('div', { className: `card ${item.rarity}` },
+    el('img', { src: `/art/${item.memeId}.svg`, alt: item.name }),
+    el('strong', { textContent: item.name }),
+    el('span', { className: `tag ${item.rarity}`, textContent: item.rarity }),
+    ...extra);
+  return c;
+}
+
+function render() {
+  $('#authView').hidden = !!me;
+  $('#nav').hidden = $('#userbar').hidden = $('#danger').hidden = !me;
+  document.querySelectorAll('[data-view]').forEach((v) => (v.hidden = !me || v.id !== tab));
+  document.querySelectorAll('#nav button').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+  if (!me) return;
+  $('#who').textContent = me.username;
+  $('#coins').textContent = `🪙 ${me.coins}`;
+  $('#daily').hidden = !me.dailyReady;
+  if (tab === 'inv') loadInventory();
+  if (tab === 'market') loadMarket();
+}
+async function refreshMe() { me = await api('/api/me'); render(); }
+
+const loadInventory = act(async () => {
+  const items = await api('/api/inventory');
+  const g = $('#invGrid'); g.replaceChildren();
+  if (!items.length) g.append(el('p', { className: 'muted', textContent: 'No cats yet. Open a blind box!' }));
+  for (const it of items) {
+    let extra;
+    if (it.listingId) {
+      extra = el('span', { className: 'muted', textContent: `Listed for 🪙 ${it.price}` });
+    } else {
+      const price = el('input', { className: 'price', type: 'number', min: 1, value: 50 });
+      extra = el('div', { className: 'row' }, price,
+        el('button', { textContent: 'Sell', onclick: act(async () => {
+          await api('/api/market', 'POST', { itemId: it.id, price: Number(price.value) });
+          toast('Listed on the market'); loadInventory();
+        }) }));
+    }
+    g.append(memeCard(it, extra));
+  }
+});
+
+const loadMarket = act(async () => {
+  const list = await api('/api/market');
+  const g = $('#marketGrid'); g.replaceChildren();
+  if (!list.length) g.append(el('p', { className: 'muted', textContent: 'Nothing for sale yet.' }));
+  for (const l of list) {
+    let extra;
+    if (l.mine) {
+      const price = el('input', { className: 'price', type: 'number', min: 1, value: l.price });
+      extra = el('div', { className: 'row' }, price,
+        el('button', { textContent: 'Update', onclick: act(async () => {
+          await api(`/api/market/${l.id}`, 'PATCH', { price: Number(price.value) }); toast('Price updated'); loadMarket();
+        }) }),
+        el('button', { className: 'danger', textContent: 'Remove', onclick: act(async () => {
+          await api(`/api/market/${l.id}`, 'DELETE'); toast('Listing removed'); loadMarket();
+        }) }));
+    } else {
+      extra = el('div', { className: 'row' },
+        el('button', { className: 'primary', textContent: `Buy 🪙 ${l.price}`, onclick: act(async () => {
+          await api(`/api/market/${l.id}/buy`, 'POST'); toast(`Bought ${l.item.name}!`); await refreshMe();
+        }) }));
+    }
+    g.append(memeCard(l.item, el('span', { className: 'muted', textContent: `by ${l.mine ? 'you' : l.seller}` }), extra));
+  }
+});
+
+$('#nav').onclick = (e) => { if (e.target.dataset.tab) { tab = e.target.dataset.tab; render(); } };
+const login = (path) => act(async () => {
+  me = await api(path, 'POST', { username: $('#username').value.trim(), password: $('#password').value });
+  $('#password').value = ''; render();
+});
+$('#loginBtn').onclick = login('/api/login');
+$('#registerBtn').onclick = login('/api/register');
+$('#password').onkeydown = (e) => { if (e.key === 'Enter') $('#loginBtn').click(); };
+$('#logout').onclick = act(async () => { await api('/api/logout', 'POST'); me = null; render(); });
+$('#daily').onclick = act(async () => { me = await api('/api/daily', 'POST'); toast('+50 coins!'); render(); });
+$('#deleteAcct').onclick = act(async () => {
+  if (!confirm('Delete your account and all your cats? This cannot be undone.')) return;
+  await api('/api/me', 'DELETE'); me = null; render();
+});
+async function openBox() {
+  const icon = $('#boxIcon'); $('#openBtn').disabled = true;
+  icon.classList.add('shake');
+  try {
+    const [r] = await Promise.all([api('/api/box/open', 'POST'), new Promise((ok) => setTimeout(ok, 600))]);
+    const rev = $('#reveal'); rev.replaceChildren(el('div', { className: 'reveal' }, memeCard(r.item)));
+    me.coins = r.coins; render();
+  } catch (e) { toast(e.message, true); }
+  icon.classList.remove('shake'); $('#openBtn').disabled = false;
+}
+$('#openBtn').onclick = openBox; $('#boxIcon').onclick = openBox;
+
+refreshMe().catch(() => render());
+</script>
+</body>
+</html>

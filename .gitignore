@@ -1,0 +1,5 @@
+node_modules/
+blindbox.db*
+demo.webm
+demo.mp4
+.claude/
