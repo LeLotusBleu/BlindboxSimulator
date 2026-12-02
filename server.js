@@ -102,9 +102,38 @@ function memeSvg(i) {
 
 // ---------- Helpers ----------
 const now = () => Date.now();
-function hashPw(pw, salt) {
-  return crypto.scryptSync(pw, salt, 64).toString('hex');
+// Async scrypt runs on the libuv threadpool instead of blocking the event loop.
+// Parameters are the defaults of scryptSync, so previously stored hashes still verify.
+const hashPw = (pw, salt) => new Promise((resolve, reject) =>
+  crypto.scrypt(pw, salt, 64, (err, key) => (err ? reject(err) : resolve(key.toString('hex')))));
+const DUMMY_SALT = crypto.randomBytes(16).toString('hex');
+
+// Minimal in-memory fixed-window limiter. State is per process and lost on restart.
+// Keyed on req.ip, so behind a reverse proxy set `trust proxy` or every client shares one bucket.
+function makeLimiter({ windowMs, max }) {
+  const hits = new Map(); // key -> { count, reset }
+  setInterval(() => { const t = Date.now(); for (const [k, v] of hits) if (v.reset <= t) hits.delete(k); }, 60000).unref();
+  return {
+    // Throws 429 (with Retry-After) if the key is over its limit.
+    check(res, key) {
+      const e = hits.get(key);
+      if (e && e.reset > Date.now() && e.count >= max) {
+        res.setHeader('Retry-After', Math.ceil((e.reset - Date.now()) / 1000));
+        throw new HttpError(429, 'Too many attempts, please try again later');
+      }
+    },
+    hit(key) {
+      let e = hits.get(key);
+      if (!e || e.reset <= Date.now()) { e = { count: 0, reset: Date.now() + windowMs }; hits.set(key, e); }
+      e.count++;
+    },
+    reset(key) { hits.delete(key); },
+  };
 }
+const loginIpLimit = makeLimiter({ windowMs: 15 * 60000, max: 30 });    // all login attempts per IP
+const loginUserLimit = makeLimiter({ windowMs: 15 * 60000, max: 5 });   // failed attempts per username
+const registerIpLimit = makeLimiter({ windowMs: 60 * 60000, max: 10 }); // registrations per IP
+const wrapAsync = (fn) => (req, res, next) => { fn(req, res, next).catch(next); };
 function pickMeme() {
   const total = Object.values(RARITY_WEIGHTS).reduce((a, b) => a + b, 0);
   let r = Math.random() * total, rarity = 'common';
@@ -153,13 +182,16 @@ app.get('/art/:id.svg', (req, res) => {
 });
 
 // Auth (Create account / Login / Logout / Delete account)
-app.post('/api/register', wrap((req, res) => {
+app.post('/api/register', wrapAsync(async (req, res) => {
+  registerIpLimit.check(res, req.ip);
   const { username, password } = req.body || {};
   if (typeof username !== 'string' || !/^[A-Za-z0-9_]{3,20}$/.test(username)) throw new HttpError(400, 'Username: 3-20 letters, numbers or _');
   if (typeof password !== 'string' || password.length < 6 || password.length > 100) throw new HttpError(400, 'Password must be 6-100 characters');
+  registerIpLimit.hit(req.ip);
   const salt = crypto.randomBytes(16).toString('hex');
+  const hash = await hashPw(password, salt);
   try {
-    const r = db.prepare('INSERT INTO users (username, salt, hash, coins) VALUES (?,?,?,?)').run(username, salt, hashPw(password, salt), START_COINS);
+    const r = db.prepare('INSERT INTO users (username, salt, hash, coins) VALUES (?,?,?,?)').run(username, salt, hash, START_COINS);
     startSession(res, Number(r.lastInsertRowid));
     res.status(201).json(publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(r.lastInsertRowid)));
   } catch (e) {
@@ -168,12 +200,20 @@ app.post('/api/register', wrap((req, res) => {
   }
 }));
 
-app.post('/api/login', wrap((req, res) => {
+app.post('/api/login', wrapAsync(async (req, res) => {
   const { username, password } = req.body || {};
-  const u = typeof username === 'string' && typeof password === 'string'
-    ? db.prepare('SELECT * FROM users WHERE username = ?').get(username) : null;
-  const ok = u && crypto.timingSafeEqual(Buffer.from(hashPw(password, u.salt), 'hex'), Buffer.from(u.hash, 'hex'));
-  if (!ok) throw new HttpError(401, 'Wrong username or password');
+  const valid = typeof username === 'string' && typeof password === 'string';
+  const userKey = valid ? username : '';
+  loginIpLimit.check(res, req.ip);
+  loginUserLimit.check(res, userKey);
+  loginIpLimit.hit(req.ip);
+  const u = valid ? db.prepare('SELECT * FROM users WHERE username = ?').get(username) : null;
+  // Always run one scrypt (dummy salt for unknown users) so timing does not reveal whether the user exists.
+  const computed = Buffer.from(await hashPw(valid ? password : '', u ? u.salt : DUMMY_SALT), 'hex');
+  const stored = u ? Buffer.from(u.hash, 'hex') : Buffer.alloc(computed.length);
+  const ok = crypto.timingSafeEqual(computed, stored) && !!u;
+  if (!ok) { loginUserLimit.hit(userKey); throw new HttpError(401, 'Wrong username or password'); }
+  loginUserLimit.reset(userKey);
   startSession(res, u.id);
   res.json(publicUser(u));
 }));
