@@ -266,10 +266,12 @@ app.delete('/api/market/:id', auth, wrap((req, res) => {
 
 app.post('/api/market/:id/buy', auth, wrap((req, res) => {
   const id = intParam(req.params.id, 'listing');
+  const expectedPrice = priceOf(req.body?.expectedPrice);
   const coins = tx(() => {
     const l = db.prepare('SELECT * FROM listings WHERE id = ?').get(id);
     if (!l) throw new HttpError(404, 'Listing no longer exists');
     if (l.seller_id === req.user.id) throw new HttpError(400, 'You cannot buy your own listing');
+    if (l.price !== expectedPrice) throw new HttpError(409, 'Price changed');
     const buyer = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
     if (buyer.coins < l.price) throw new HttpError(402, 'Not enough coins');
     db.prepare('UPDATE users SET coins = coins - ? WHERE id = ?').run(l.price, buyer.id);

@@ -175,7 +175,8 @@ const loadMarket = act(async () => {
     } else {
       extra = el('div', { className: 'row' },
         el('button', { className: 'primary', textContent: `Buy 🪙 ${l.price}`, onclick: act(async () => {
-          await api(`/api/market/${l.id}/buy`, 'POST'); toast(`Bought ${l.item.name}!`); await refreshMe();
+          try { await api(`/api/market/${l.id}/buy`, 'POST', { expectedPrice: l.price }); } catch (e) { loadMarket(); throw e; }
+          toast(`Bought ${l.item.name}!`); await refreshMe();
         }) }));
     }
     g.append(memeCard(l.item, el('span', { className: 'muted', textContent: `by ${l.mine ? 'you' : l.seller}` }), extra));
